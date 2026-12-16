@@ -76,8 +76,23 @@ const hasScores = ref(false);
 const scores = ref<{[key: string]: {[key: string]: number}}>({}); // {fair: {f: 0, a: 0, i: 0, r: 0}, ...}
 const hasFewChildren = ref(false); // only for vocab
 
+// flavour is normally inferred from the route; /object has no flavour in its path, so infer it from the type
+const FLAVOUR_BY_BASE_CLASS: {[baseClass: string]: PrezFlavour} = {
+    "http://www.w3.org/ns/dcat#Catalog": "CatPrez",
+    "http://www.w3.org/ns/dcat#Resource": "CatPrez",
+    "http://www.w3.org/ns/dcat#Dataset": "SpacePrez",
+    "http://www.opengis.net/ont/geosparql#FeatureCollection": "SpacePrez",
+    "http://www.opengis.net/ont/geosparql#Feature": "SpacePrez",
+    "http://www.w3.org/2004/02/skos/core#ConceptScheme": "VocPrez",
+    "http://www.w3.org/2004/02/skos/core#Collection": "VocPrez",
+    "http://www.w3.org/2004/02/skos/core#Concept": "VocPrez",
+};
+
 function configByBaseClass(baseClass: string) {
     item.value.baseClass = baseClass;
+    if (isObjectView.value && !flavour.value && FLAVOUR_BY_BASE_CLASS[baseClass]) {
+        flavour.value = FLAVOUR_BY_BASE_CLASS[baseClass];
+    }
     switch (baseClass) {
         case qnameToIri("dcat:Catalog"):
             searchEnabled.value = true;
@@ -189,6 +204,8 @@ function getProperties() {
             hasScores.value = true;
         } else if (q.predicate.value === qnameToIri("prez:childrenCount")) {
             item.value.childrenCount = Number(q.object.value);
+        } else if (q.predicate.value === qnameToIri("prez:link")) {
+            item.value.link = q.object.value;
         }
 
         if (!isAltView.value) {
@@ -329,7 +346,9 @@ function getIRILocalName(iri: string) {
 
 function getChildren() {
     if (item.value.baseClass === qnameToIri("skos:ConceptScheme")) {
-        if (hasFewChildren.value) {
+        if (isObjectView.value && item.value.link) {
+            getObjectViewConcepts(item.value.link);
+        } else if (hasFewChildren.value) {
             getAllConcepts();
         } else {
             getTopConcepts();
@@ -398,6 +417,23 @@ function getChildren() {
             }
         });
     }
+}
+
+// The object view only learns it's a vocab after loading, so it skips the count check done in onMounted.
+// Repeat it here using the vocab's own link, so it shows the same full tree (and "Expand all") as the vocab page.
+function getObjectViewConcepts(vocabLink: string) {
+    const curie = vocabLink.split("/").slice(-1)[0];
+    countDoRequest(`${apiBaseUrl}/count?curie=${curie}&inbound=${encodeURIComponent(qnameToIri("skos:inScheme"))}`, () => {
+        if (parseInt(countData.value.replace('"', "")) > conceptPerPage) {
+            getTopConcepts();
+            return;
+        }
+        hasFewChildren.value = true;
+        conceptDoRequest(`${apiBaseUrl}${vocabLink}/all`, () => {
+            parseIntoStore(conceptData.value);
+            getAllConcepts();
+        });
+    });
 }
 
 function getAllConcepts() {
@@ -479,7 +515,9 @@ function getAllConcepts() {
 function getTopConcepts(page: number = 1) {
     conceptClearStore();
 
-    conceptDoRequest(`${apiBaseUrl}${route.path}/top-concepts?page=${page}&per_page=${conceptPerPage}`, () => {
+    // on /object?uri=... the route path isn't the vocab path, so use the item's prez:link
+    const basePath = item.value.link || route.path;
+    conceptDoRequest(`${apiBaseUrl}${basePath}/top-concepts?page=${page}&per_page=${conceptPerPage}`, () => {
         conceptParseIntoStore(conceptData.value);
 
         conceptStore.value.forObjects(object => {
